@@ -91,6 +91,7 @@ describe('buildInjectedScript', () => {
     const scriptEl: Record<string, unknown> = {};
     const win = {
       insurely: undefined as unknown,
+      location: { origin: 'https://blocks.insurely.com' },
       postMessage: original,
       ReactNativeWebView: { postMessage: (data: string) => posted.push(data) },
       sessionStorage: { setItem: jest.fn() },
@@ -139,6 +140,7 @@ describe('buildInjectedScript', () => {
   it('does not throw when a message cannot be serialized', () => {
     const win = {
       insurely: undefined as unknown,
+      location: { origin: 'https://blocks.insurely.com' },
       postMessage: jest.fn(),
       ReactNativeWebView: { postMessage: jest.fn() },
       sessionStorage: { setItem: jest.fn() },
@@ -155,6 +157,75 @@ describe('buildInjectedScript', () => {
     circular.self = circular;
     expect(() => win.postMessage(circular, '*')).not.toThrow();
     expect(win.ReactNativeWebView.postMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('buildInjectedScript outside Blocks', () => {
+  const script = buildInjectedScript({
+    baseUrl: 'https://blocks.insurely.com',
+    config: { ...config, authToken: 'secret-token' },
+    prefill: { user: { swedishPersonalNumber: '199001011234' } },
+  });
+
+  it.each([
+    ['another site', 'https://evil.example'],
+    ['a lookalike host', 'https://blocks.insurely.com.evil.example'],
+    ['http instead of https', 'http://blocks.insurely.com'],
+    ['another port', 'https://blocks.insurely.com:8443'],
+  ])('does nothing on %s', (_label, origin) => {
+    // The main frame left Blocks, for example through a form POST or a bank's
+    // redirect, and react-native-webview runs the script on that page too.
+    const win = stubWindow();
+    win.location = { origin };
+
+    run(script, win);
+
+    expect(win.insurely).toBeUndefined();
+    expect(win.postMessage).toBe(win.original);
+    expect(win.__insurelyPostMessagePatched).toBeUndefined();
+    expect(win.sessionStorage.setItem).not.toHaveBeenCalled();
+    expect(win.document.head.appendChild).not.toHaveBeenCalled();
+  });
+
+  it('cannot be fooled by a page that replaces URL', () => {
+    const win = stubWindow() as StubWindow & { URL?: unknown };
+    win.location = { origin: 'https://evil.example' };
+    win.URL = class {
+      origin = 'https://blocks.insurely.com';
+    };
+
+    run(script, win);
+
+    expect(win.insurely).toBeUndefined();
+  });
+
+  it('runs on Blocks', () => {
+    const win = stubWindow();
+
+    run(script, win);
+
+    expect(JSON.stringify(win.insurely)).toContain('secret-token');
+    expect(win.document.head.appendChild).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs on Blocks when the environment URL spells out the default port', () => {
+    const win = stubWindow();
+
+    run(
+      buildInjectedScript({
+        baseUrl: 'https://blocks.insurely.com:443',
+        config,
+      }),
+      win
+    );
+
+    expect(win.insurely).toBeDefined();
+  });
+
+  it('is a no-op for an environment URL that has no origin', () => {
+    expect(buildInjectedScript({ baseUrl: 'about:blank', config })).toBe(
+      'true;'
+    );
   });
 });
 
@@ -253,6 +324,7 @@ describe('buildPagePostScript', () => {
 
 interface StubWindow {
   insurely: unknown;
+  location: { origin: string };
   original: jest.Mock;
   postMessage: jest.Mock;
   forwarded: string[];
@@ -276,6 +348,7 @@ function stubWindow(): StubWindow {
   const forwarded: string[] = [];
   return {
     insurely: undefined,
+    location: { origin: 'https://blocks.insurely.com' },
     original,
     postMessage: original,
     forwarded,

@@ -2,6 +2,7 @@
 
 import type { InsurelyConfig, InsurelyPrefill } from '../types/config';
 import { bootstrapAssetFile } from '../types/environment';
+import { originOf } from './origin';
 
 export interface InjectedScriptOptions {
   baseUrl: string;
@@ -48,7 +49,16 @@ export function buildInjectedScript({
   });
   const assetUrl = `${baseUrl}/assets/${bootstrapAssetFile(baseUrl)}`;
 
-  return `(function() {
+  // `react-native-webview` runs this on every page the main frame loads,
+  // whatever its origin. The configuration carries the auth token and the
+  // prefill (personal numbers, phone numbers), so none of it may run on a page
+  // that isn't Blocks: not `window.insurely`, not the postMessage forwarder,
+  // not Blocks' bootstrap script.
+  const blocksOrigin = originOf(baseUrl);
+  if (blocksOrigin === null) return 'true;';
+
+  return onlyOnOrigin(
+    `(function() {
   window.insurely = ${payload};
 
   if (!window.__insurelyPostMessagePatched) {
@@ -100,8 +110,9 @@ export function buildInjectedScript({
     document.head.appendChild(bootstrapScript);
   }
 })();
-true;
-`;
+`,
+    blocksOrigin
+  );
 }
 
 /**

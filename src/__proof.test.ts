@@ -10,6 +10,7 @@ describe('end-to-end proof', () => {
     const bridge: string[] = [];
     const page = {
       insurely: undefined as unknown,
+      location: { origin: 'https://blocks.insurely.com' },
       postMessage: (data: unknown) => pagePosted.push(data),
       ReactNativeWebView: { postMessage: (d: string) => bridge.push(d) },
       sessionStorage: { setItem: () => {} },

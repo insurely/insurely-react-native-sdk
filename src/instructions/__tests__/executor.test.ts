@@ -279,6 +279,7 @@ function payloadFrom(result: unknown): {
   const forwarded: string[] = [];
   const win = {
     insurely: undefined as unknown,
+    location: { origin: 'https://blocks.insurely.com' },
     postMessage: original,
     ReactNativeWebView: { postMessage: (data: string) => forwarded.push(data) },
     sessionStorage: { setItem: jest.fn() },
