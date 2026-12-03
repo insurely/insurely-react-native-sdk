@@ -3,6 +3,16 @@
 All notable changes to `@insurely/react-native-sdk`.
 
 
+# [null](https://github.com/insurely/insurely-react-native-sdk/compare/v1.2.0...vnull) (2026-12-03)
+
+### Bug Fixes
+
+* only accept messages from Blocks' own origin ([9f157c4](https://github.com/insurely/insurely-react-native-sdk/commit/9f157c452a742bc13a98ea750ab163827e667aca))
+
+### Features
+
+* deprecate showCloseButton, which has no effect ([3dde15f](https://github.com/insurely/insurely-react-native-sdk/commit/3dde15f1134684ac0429dccc5fbba9203ac12220))
+
 # [](https://github.com/insurely/insurely-react-native-sdk/compare/v1.1.0...vnull) (2026-11-10)
 
 
