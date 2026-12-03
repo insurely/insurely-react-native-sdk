@@ -63,9 +63,16 @@ const config = { customerId: 'c1', configName: 'cfg' };
 
 const props = () => WebView.mock.calls.at(-1)[0];
 
-/** Delivers a raw bridge payload, exactly as the page would post it. */
-const emitRaw = (raw: string) => {
-  props().onMessage({ nativeEvent: { data: raw } });
+/** The origin of `environment="test"`, which every test below renders. */
+const BLOCKS_ORIGIN = 'https://blocks.test.insurely.com';
+
+/**
+ * Delivers a raw bridge payload, exactly as the page would post it. `url` is
+ * the sending frame, as `react-native-webview` reports it: the frame's URL on
+ * iOS, its origin on Android. By default, Blocks itself.
+ */
+const emitRaw = (raw: string, url = `${BLOCKS_ORIGIN}/`) => {
+  props().onMessage({ nativeEvent: { data: raw, url } });
 };
 
 const emit = (body: Record<string, unknown>) => {
@@ -298,6 +305,7 @@ describe('InsurelyView', () => {
     const forwarded: string[] = [];
     const page = {
       insurely: undefined as unknown,
+      location: { origin: BLOCKS_ORIGIN },
       postMessage: pagePostMessage,
       ReactNativeWebView: {
         postMessage: (data: string) => {
@@ -642,5 +650,160 @@ describe('InsurelyView', () => {
     );
 
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  describe('message sender', () => {
+    // `react-native-webview` gives every frame the bridge, so these are what a
+    // cross-origin iframe, or a page the main frame navigated to, can send.
+    const renderView = async () => {
+      const callbacks = {
+        onResults: jest.fn(),
+        onEvent: jest.fn(),
+        onError: jest.fn(),
+        onInstruction: jest.fn(),
+      };
+      await render(
+        <InsurelyView environment="test" config={config} {...callbacks} />
+      );
+      return callbacks;
+    };
+
+    const fromSender = (body: Record<string, unknown>, url: string) =>
+      emitRaw(JSON.stringify({ origin: 'insurely', ...body }), url);
+
+    it.each([
+      ['an Android sender origin', 'https://evil.example'],
+      ['an iOS frame URL', 'https://evil.example/frame?x=1'],
+      ['a lookalike host', `${BLOCKS_ORIGIN}.evil.example/`],
+      ['userinfo before the real host', `${BLOCKS_ORIGIN}@evil.example/`],
+      ['http instead of https', 'http://blocks.test.insurely.com/'],
+      ['another port', `${BLOCKS_ORIGIN}:8443/`],
+      ['about:blank', 'about:blank'],
+      ['an empty url', ''],
+    ])('ignores every message from %s', async (_label, url) => {
+      nativeHttp.execute.mockResolvedValue(httpResult);
+      const callbacks = await renderView();
+
+      await act(async () => {
+        fromSender(instructionMessage('etag-1'), url);
+        fromSender({ name: 'RESULTS', value: [{ forged: true }] }, url);
+        fromSender({ name: 'APP_CLOSE' }, url);
+        fromSender({ name: 'NON_RECOVERABLE_ERROR' }, url);
+        fromSender(
+          {
+            name: 'OPEN_SWEDISH_BANKID',
+            value: { url: 'bankid:///', autostartToken: 'attacker' },
+          },
+          url
+        );
+        fromSender(
+          { name: 'RETURN_TO_BROWSER', value: { url: 'https://evil.example' } },
+          url
+        );
+      });
+
+      expect(nativeHttp.execute).not.toHaveBeenCalled();
+      expect(mockWebViewInstance.injectJavaScript).not.toHaveBeenCalled();
+      expect(performAction).not.toHaveBeenCalled();
+      expect(callbacks.onResults).not.toHaveBeenCalled();
+      expect(callbacks.onEvent).not.toHaveBeenCalled();
+      expect(callbacks.onError).not.toHaveBeenCalled();
+      expect(callbacks.onInstruction).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['an Android sender origin', BLOCKS_ORIGIN],
+      ['an iOS frame URL', `${BLOCKS_ORIGIN}/some/page?q=1#x`],
+      ['different case', 'HTTPS://Blocks.Test.Insurely.com/'],
+      ['the default port', `${BLOCKS_ORIGIN}:443/`],
+    ])('accepts messages from Blocks given as %s', async (_label, url) => {
+      const callbacks = await renderView();
+
+      await act(async () => {
+        fromSender({ name: 'RESULTS', value: [{ id: 1 }] }, url);
+      });
+
+      expect(callbacks.onResults).toHaveBeenCalledWith({ data: [{ id: 1 }] });
+    });
+
+    it('accepts messages when the environment URL spells out the default port', async () => {
+      const onResults = jest.fn();
+      await render(
+        <InsurelyView
+          environment={{ url: `${BLOCKS_ORIGIN}:443` }}
+          config={config}
+          onResults={onResults}
+        />
+      );
+
+      await act(async () => {
+        fromSender({ name: 'RESULTS', value: [] }, BLOCKS_ORIGIN);
+      });
+
+      expect(onResults).toHaveBeenCalledTimes(1);
+    });
+
+    it('logs only the origin of an ignored sender, never its URL', async () => {
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      await render(
+        <InsurelyView environment="test" config={config} logLevel="all" />
+      );
+
+      await act(async () => {
+        fromSender({ name: 'APP_CLOSE' }, 'https://evil.example/p?token=t0k');
+      });
+
+      const logged = JSON.stringify(log.mock.calls);
+      expect(logged).toContain('https://evil.example');
+      expect(logged).not.toContain('t0k');
+    });
+  });
+
+  describe('scripts carrying data back to Blocks', () => {
+    /** Runs `script` in a stand-in page on `origin`. */
+    const runOn = (script: string, origin: string) => {
+      const postMessage = jest.fn();
+      const page = { location: { origin }, postMessage };
+      // eslint-disable-next-line no-new-func
+      new Function('window', `with (window) { ${script} }`)(page);
+      return postMessage;
+    };
+
+    it('delivers an instruction response only if the page is still Blocks', async () => {
+      nativeHttp.execute.mockResolvedValue(httpResult);
+      await render(<InsurelyView environment="test" config={config} />);
+
+      await act(async () => {
+        emit(instructionMessage('etag-1'));
+      });
+
+      const script = mockWebViewInstance.injectJavaScript.mock
+        .calls[0]![0] as string;
+      expect(runOn(script, BLOCKS_ORIGIN)).toHaveBeenCalledTimes(1);
+      // The main frame moved on before the response arrived.
+      expect(runOn(script, 'https://evil.example')).not.toHaveBeenCalled();
+    });
+
+    it('delivers SIGNING_FINISHED only if the page is still Blocks', async () => {
+      const appState = captureAppState();
+      await render(<InsurelyView environment="test" config={config} />);
+
+      await act(async () => {
+        emit({
+          name: 'OPEN_SWEDISH_BANKID',
+          value: { url: 'bankid:///', autostartToken: 'a' },
+        });
+      });
+      appState.emit('background');
+      appState.emit('active');
+
+      const script = mockWebViewInstance.injectJavaScript.mock
+        .calls[0]![0] as string;
+      expect(script).toContain('SIGNING_FINISHED');
+      expect(runOn(script, BLOCKS_ORIGIN)).toHaveBeenCalledWith({
+        name: 'SIGNING_FINISHED',
+      });
+      expect(runOn(script, 'https://evil.example')).not.toHaveBeenCalled();
+    });
   });
 });

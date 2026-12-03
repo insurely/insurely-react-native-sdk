@@ -132,6 +132,22 @@ export function buildPagePostScript(payload: unknown): string {
 }
 
 /**
+ * Wraps `script` so it runs only while the page's origin is `origin`.
+ *
+ * `injectJavaScript` runs in whatever document the main frame holds when the
+ * script arrives, which need not be the one the SDK meant it for. The check is
+ * made in the page against `location.origin`, which a page cannot override
+ * (unlike `URL`), and `origin` is embedded as a string literal for the same
+ * reason.
+ */
+export function onlyOnOrigin(script: string, origin: string): string {
+  return `if (window.location && window.location.origin === ${jsonForInlineScript(origin)}) {
+${script}
+}
+true;`;
+}
+
+/**
  * `</script>` inside a value would close the injected script element, and `<!--`
  * would start an HTML comment. Neither can reach the page intact.
  */

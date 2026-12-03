@@ -1,7 +1,11 @@
 // Copyright © 2026 Insurely AB. All rights reserved.
 
 import { describe, expect, it, jest } from '@jest/globals';
-import { buildInjectedScript, buildPagePostScript } from '../injected';
+import {
+  buildInjectedScript,
+  buildPagePostScript,
+  onlyOnOrigin,
+} from '../injected';
 
 const config = { customerId: 'c1', configName: 'cfg' };
 
@@ -151,6 +155,49 @@ describe('buildInjectedScript', () => {
     circular.self = circular;
     expect(() => win.postMessage(circular, '*')).not.toThrow();
     expect(win.ReactNativeWebView.postMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('onlyOnOrigin', () => {
+  const origin = 'https://blocks.insurely.com';
+  const runIn = (script: string, page: Record<string, unknown>) => {
+    const ran = jest.fn();
+    // eslint-disable-next-line no-new-func
+    new Function('window', 'ran', `with (window) { ${script} }`)(page, ran);
+    return ran;
+  };
+
+  it('runs the script on that origin', () => {
+    expect(
+      runIn(onlyOnOrigin('ran();', origin), { location: { origin } })
+    ).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['another origin', { location: { origin: 'https://evil.example' } }],
+    ['a page with no location', {}],
+  ])('does nothing on %s', (_label, page) => {
+    expect(runIn(onlyOnOrigin('ran();', origin), page)).not.toHaveBeenCalled();
+  });
+
+  it('cannot be fooled by a page that replaces URL', () => {
+    // The check reads location.origin, never `new URL(...)`, which a page can
+    // override (the iOS SDK's bootstrap check fell for exactly this).
+    class FakeURL {
+      origin = 'https://evil.example';
+    }
+    expect(
+      runIn(onlyOnOrigin('ran();', origin), {
+        URL: FakeURL,
+        location: { origin: 'https://evil.example' },
+      })
+    ).not.toHaveBeenCalled();
+  });
+
+  it('embeds the origin as an escaped literal', () => {
+    const script = onlyOnOrigin('ran();', 'https://x"</script>');
+    expect(script).not.toContain('</script>');
+    expect(script).toContain('"https://x\\"\\u003c/script\\u003e"');
   });
 });
 

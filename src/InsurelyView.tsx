@@ -17,7 +17,11 @@ import {
   type WebViewNavigation,
 } from 'react-native-webview';
 
-import { buildInjectedScript, buildPagePostScript } from './bridge/injected';
+import {
+  buildInjectedScript,
+  buildPagePostScript,
+  onlyOnOrigin,
+} from './bridge/injected';
 import { parseMessage } from './bridge/parse';
 import { InstructionExecutor } from './instructions/executor';
 import { performAction } from './links/openUrl';
@@ -138,6 +142,12 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
       () => resolveEnvironmentUrl(environment),
       [environment]
     );
+    // The only origin the SDK trusts. `react-native-webview` exposes its
+    // bridge to every frame on both platforms (Android registers it for the
+    // origin `*`; on iOS any frame can reach the script message handler), so
+    // every message is checked against this before it is acted on, and every
+    // script that carries data back into the page only runs on it.
+    const blocksOrigin = useMemo(() => originOf(baseUrl), [baseUrl]);
     const injectedJavaScript = useMemo(
       () => buildInjectedScript({ baseUrl, config, prefill }),
       [baseUrl, config, prefill]
@@ -195,8 +205,36 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
       [executor, post]
     );
 
+    /**
+     * Posts a script that hands data back to Blocks, guarded so it runs only
+     * if the main frame is still on Blocks' origin when it arrives. Checked
+     * in the page, against `location.origin`, because the top frame can
+     * navigate between this call and the script running, and because the
+     * page cannot override `location.origin`.
+     */
+    const postToBlocks = useCallback(
+      (script: string) => {
+        if (blocksOrigin === null) return;
+        post(onlyOnOrigin(script, blocksOrigin));
+      },
+      [blocksOrigin, post]
+    );
+
     const handleMessage = useCallback(
       (messageEvent: WebViewMessageEvent) => {
+        // The sender's origin, not the `origin: 'insurely'` stamp inside the
+        // message (see `bridge/parse.ts` for why that one is not checked).
+        // `nativeEvent.url` is the sending frame's origin on Android and the
+        // sending frame's URL on iOS, so a cross-origin iframe, or a page the
+        // main frame has navigated to, is told apart from Blocks here. Blocks'
+        // own unstamped senders run in its own frame and still get through.
+        const senderOrigin = originOf(messageEvent.nativeEvent.url ?? '');
+        if (blocksOrigin === null || senderOrigin !== blocksOrigin) {
+          // The origin only: a frame's URL can carry tokens in its query.
+          log.trace('ignored a message from another origin', senderOrigin);
+          return;
+        }
+
         const parsed = parseMessage(messageEvent.nativeEvent.data);
         if (!parsed) return;
 
@@ -227,7 +265,7 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
               // Through the page's pre-patch postMessage, not the bridge: an
               // SDK injection must never come back out to the integrator's
               // callbacks. See the invariant in `bridge/parse.ts`.
-              post(buildPagePostScript({ name: 'SIGNING_FINISHED' }));
+              postToBlocks(buildPagePostScript({ name: 'SIGNING_FINISHED' }));
             });
           }
 
@@ -249,13 +287,16 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
               onError?.(outcome.error);
               return;
             }
-            post(outcome.script);
+            // The bank's response body and its cookies: never into a page
+            // that isn't Blocks.
+            postToBlocks(outcome.script);
             onInstruction?.(outcome.info);
           });
         }
       },
       [
         bankIdRedirectUrl,
+        blocksOrigin,
         executor,
         log,
         onError,
@@ -263,7 +304,7 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
         onInstruction,
         onOpenUrl,
         onResults,
-        post,
+        postToBlocks,
       ]
     );
 
@@ -370,7 +411,13 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
 function originOf(url: string): string | null {
   const match = /^(https?):\/\/([^/?#]+)/i.exec(url);
   if (!match) return null;
-  return `${match[1]!.toLowerCase()}://${match[2]!.toLowerCase()}`;
+  const scheme = match[1]!.toLowerCase();
+  let host = match[2]!.toLowerCase();
+  // Android reports a sender's origin without the scheme's default port, so
+  // `https://host:443` in the environment URL must still equal `https://host`.
+  const defaultPort = scheme === 'https' ? ':443' : ':80';
+  if (host.endsWith(defaultPort)) host = host.slice(0, -defaultPort.length);
+  return `${scheme}://${host}`;
 }
 
 /**
