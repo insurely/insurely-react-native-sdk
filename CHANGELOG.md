@@ -3,6 +3,12 @@
 All notable changes to `@insurely/react-native-sdk`.
 
 
+# [null](https://github.com/insurely/insurely-react-native-sdk/compare/v1.3.0...vnull) (2026-12-04)
+
+### Bug Fixes
+
+* give the configuration and tokens only to Blocks' own page ([7026dec](https://github.com/insurely/insurely-react-native-sdk/commit/7026decb9cb790c165d40d2d498401afb211967a))
+
 # [null](https://github.com/insurely/insurely-react-native-sdk/compare/v1.2.0...vnull) (2026-12-03)
 
 ### Bug Fixes
