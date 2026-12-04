@@ -805,5 +805,57 @@ describe('InsurelyView', () => {
       });
       expect(runOn(script, 'https://evil.example')).not.toHaveBeenCalled();
     });
+
+    /** Runs `script` in a stand-in page whose `window.insurely` records calls. */
+    const runHandleScriptOn = (script: string, origin: string) => {
+      const insurely = {
+        updateAuthToken: jest.fn(),
+        changeLanguage: jest.fn(),
+      };
+      // eslint-disable-next-line no-new-func
+      new Function('window', `with (window) { ${script} }`)({
+        location: { origin },
+        insurely,
+      });
+      return insurely;
+    };
+
+    it('hands a new auth token only to Blocks', async () => {
+      // A page the main frame navigated to could define
+      // window.insurely.updateAuthToken and collect every new token.
+      const ref = createRef<InsurelyHandle>();
+      await render(
+        <InsurelyView ref={ref} environment="test" config={config} />
+      );
+
+      ref.current!.updateAuthToken('new-token');
+
+      const script = mockWebViewInstance.injectJavaScript.mock
+        .calls[0]![0] as string;
+      expect(
+        runHandleScriptOn(script, BLOCKS_ORIGIN).updateAuthToken
+      ).toHaveBeenCalledWith('new-token');
+      expect(
+        runHandleScriptOn(script, 'https://evil.example').updateAuthToken
+      ).not.toHaveBeenCalled();
+    });
+
+    it('changes the language only on Blocks', async () => {
+      const ref = createRef<InsurelyHandle>();
+      await render(
+        <InsurelyView ref={ref} environment="test" config={config} />
+      );
+
+      ref.current!.changeLanguage('sv');
+
+      const script = mockWebViewInstance.injectJavaScript.mock
+        .calls[0]![0] as string;
+      expect(
+        runHandleScriptOn(script, BLOCKS_ORIGIN).changeLanguage
+      ).toHaveBeenCalledWith('sv');
+      expect(
+        runHandleScriptOn(script, 'https://evil.example').changeLanguage
+      ).not.toHaveBeenCalled();
+    });
   });
 });

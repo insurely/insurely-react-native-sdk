@@ -22,6 +22,7 @@ import {
   buildPagePostScript,
   onlyOnOrigin,
 } from './bridge/injected';
+import { originOf } from './bridge/origin';
 import { parseMessage } from './bridge/parse';
 import { InstructionExecutor } from './instructions/executor';
 import { performAction } from './links/openUrl';
@@ -177,16 +178,33 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
     // screen the user was sent to BankID from.
     useEffect(() => () => cancelSigningWatch.current?.(), []);
 
+    /**
+     * Posts a script that hands data back to Blocks, guarded so it runs only
+     * if the main frame is still on Blocks' origin when it arrives. Checked
+     * in the page, against `location.origin`, because the top frame can
+     * navigate between this call and the script running, and because the
+     * page cannot override `location.origin`.
+     */
+    const postToBlocks = useCallback(
+      (script: string) => {
+        if (blocksOrigin === null) return;
+        post(onlyOnOrigin(script, blocksOrigin));
+      },
+      [blocksOrigin, post]
+    );
+
     useImperativeHandle(
       ref,
       () => ({
         changeLanguage(language) {
-          post(
+          postToBlocks(
             `(function(){ window.insurely && window.insurely.changeLanguage(${JSON.stringify(language)}); })(); true;`
           );
         },
+        // Only into Blocks: a page the main frame navigated to could define
+        // `window.insurely.updateAuthToken` and collect every new token.
         updateAuthToken(token) {
-          post(
+          postToBlocks(
             `(function(){ window.insurely && window.insurely.updateAuthToken(${JSON.stringify(token ?? null)}); })(); true;`
           );
         },
@@ -202,22 +220,7 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
           webViewRef.current?.reload();
         },
       }),
-      [executor, post]
-    );
-
-    /**
-     * Posts a script that hands data back to Blocks, guarded so it runs only
-     * if the main frame is still on Blocks' origin when it arrives. Checked
-     * in the page, against `location.origin`, because the top frame can
-     * navigate between this call and the script running, and because the
-     * page cannot override `location.origin`.
-     */
-    const postToBlocks = useCallback(
-      (script: string) => {
-        if (blocksOrigin === null) return;
-        post(onlyOnOrigin(script, blocksOrigin));
-      },
-      [blocksOrigin, post]
+      [executor, postToBlocks]
     );
 
     const handleMessage = useCallback(
@@ -402,23 +405,6 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
     );
   }
 );
-
-/**
- * Origin of an http(s) URL, lowercased, or null for anything else — including
- * `about:`, `blob:`, `data:` and app schemes, none of which have an origin a
- * navigation decision can be made from.
- */
-function originOf(url: string): string | null {
-  const match = /^(https?):\/\/([^/?#]+)/i.exec(url);
-  if (!match) return null;
-  const scheme = match[1]!.toLowerCase();
-  let host = match[2]!.toLowerCase();
-  // Android reports a sender's origin without the scheme's default port, so
-  // `https://host:443` in the environment URL must still equal `https://host`.
-  const defaultPort = scheme === 'https' ? ':443' : ':80';
-  if (host.endsWith(defaultPort)) host = host.slice(0, -defaultPort.length);
-  return `${scheme}://${host}`;
-}
 
 /**
  * `forwardRef` returns a non-generic type, so a component defined with it cannot
