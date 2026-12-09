@@ -206,7 +206,7 @@
     "version": "0.63.0"
   },
   "dependencies": {
-    "zod": "^4.4.3"
+    "zod": "^4.6.6"
   },
   "resolutions": {
     "glob@npm:^13.0.0": "^14.0.6",
