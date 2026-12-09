@@ -7,6 +7,7 @@ import {
   useImperativeHandle,
   useMemo,
   useRef,
+  useState,
   type ReactElement,
   type Ref,
 } from 'react';
@@ -36,6 +37,12 @@ import {
   type InsurelyLanguage,
   type InsurelyPrefill,
 } from './types/config';
+import { BlocksWindow, type BlocksWindowHandle } from './windows/BlocksWindow';
+import {
+  buildWindowClosedScript,
+  parseWindowMessage,
+  type WindowMessage,
+} from './windows/script';
 import {
   resolveEnvironmentUrl,
   type InsurelyEnvironment,
@@ -98,6 +105,22 @@ export interface InsurelyViewProps<TResults = unknown> {
   logLevel?: InsurelyLogLevel;
   style?: StyleProp<ViewStyle>;
 }
+
+/** The close button of a window Blocks opens, for screen readers. */
+const CLOSE_LABELS: Record<InsurelyLanguage, string> = {
+  da: 'Luk',
+  de: 'Schließen',
+  en: 'Close',
+  es: 'Cerrar',
+  et: 'Sulge',
+  fr: 'Fermer',
+  it: 'Chiudi',
+  lt: 'Uždaryti',
+  lv: 'Aizvērt',
+  no: 'Lukk',
+  ru: 'Закрыть',
+  sv: 'Stäng',
+};
 
 export interface InsurelyHandle {
   changeLanguage(language: InsurelyLanguage): void;
@@ -169,6 +192,14 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
       currentUrl.current = baseUrl;
     }, [baseUrl]);
 
+    // The window Blocks has open over the app, e.g. for a login at the user's
+    // bank. One at a time: a second window takes the first one's place.
+    const [openWindow, setOpenWindow] = useState<{
+      id: number;
+      url: string;
+    } | null>(null);
+    const windowRef = useRef<BlocksWindowHandle>(null);
+
     const post = useCallback((script: string) => {
       webViewRef.current?.injectJavaScript(script);
     }, []);
@@ -193,6 +224,56 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
       [blocksOrigin, post]
     );
 
+    /** Closes the window, and lets Blocks see that it has closed. */
+    const closeWindow = useCallback(
+      (id: number) => {
+        postToBlocks(buildWindowClosedScript(id));
+        setOpenWindow((current) => (current?.id === id ? null : current));
+      },
+      [postToBlocks]
+    );
+
+    const handleWindowMessage = useCallback(
+      (message: WindowMessage) => {
+        switch (message.action) {
+          case 'open':
+            // The page checks this too, but it is the page that says so
+            if (originOf(message.url) !== blocksOrigin) {
+              postToBlocks(buildWindowClosedScript(message.id));
+              return;
+            }
+            log.trace('window opened');
+            setOpenWindow((current) => {
+              if (current) postToBlocks(buildWindowClosedScript(current.id));
+              return { id: message.id, url: message.url };
+            });
+            break;
+          case 'navigate':
+            if (openWindow?.id !== message.id || !isWebUrl(message.url)) return;
+            windowRef.current?.navigate(message.url);
+            break;
+          case 'close':
+            setOpenWindow((current) =>
+              current?.id === message.id ? null : current
+            );
+            break;
+        }
+      },
+      [blocksOrigin, log, openWindow, postToBlocks]
+    );
+
+    const openOutside = useCallback(
+      (url: string) => {
+        performAction({ kind: 'browser', url }, { onOpenUrl }).then((error) => {
+          if (error) {
+            log.error('failed to open url', error);
+            onError?.(error);
+          }
+        });
+      },
+      [log, onError, onOpenUrl]
+    );
+
     useImperativeHandle(
       ref,
       () => ({
@@ -214,6 +295,9 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
           // repeated instruction after a reload is deduped away and the new
           // collection stalls with no error anywhere.
           executor.reset();
+          // The page that opened the window is gone, and with it the only
+          // thing that could send the window on.
+          setOpenWindow(null);
           // `currentUrl` is deliberately not reset here: reload() reloads
           // whatever the top frame currently holds, and onNavigationStateChange
           // reports the result either way.
@@ -235,6 +319,14 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
         if (blocksOrigin === null || senderOrigin !== blocksOrigin) {
           // The origin only: a frame's URL can carry tokens in its query.
           log.trace('ignored a message from another origin', senderOrigin);
+          return;
+        }
+
+        // The SDK's own, from the `window.open` it replaced in the page. Never
+        // on to the integrator's callbacks.
+        const windowMessage = parseWindowMessage(messageEvent.nativeEvent.data);
+        if (windowMessage) {
+          handleWindowMessage(windowMessage);
           return;
         }
 
@@ -301,6 +393,7 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
         bankIdRedirectUrl,
         blocksOrigin,
         executor,
+        handleWindowMessage,
         log,
         onError,
         onEvent,
@@ -387,21 +480,35 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
       [log, onError, onOpenUrl]
     );
 
+    // The window is a sibling, and the WebView always the first child: Blocks
+    // must stay loaded, exactly as it is, while its window is open.
     return (
-      <WebView<{}>
-        ref={webViewRef}
-        style={style}
-        source={{ uri: baseUrl }}
-        originWhitelist={['*']}
-        javaScriptEnabled
-        domStorageEnabled
-        injectedJavaScript={injectedJavaScript}
-        onMessage={handleMessage}
-        onError={handleLoadError}
-        onHttpError={handleHttpError}
-        onNavigationStateChange={handleNavigationStateChange}
-        onShouldStartLoadWithRequest={handleShouldStartLoad}
-      />
+      <>
+        <WebView<{}>
+          ref={webViewRef}
+          style={style}
+          source={{ uri: baseUrl }}
+          originWhitelist={['*']}
+          javaScriptEnabled
+          domStorageEnabled
+          injectedJavaScript={injectedJavaScript}
+          onMessage={handleMessage}
+          onError={handleLoadError}
+          onHttpError={handleHttpError}
+          onNavigationStateChange={handleNavigationStateChange}
+          onShouldStartLoadWithRequest={handleShouldStartLoad}
+        />
+        {openWindow && (
+          <BlocksWindow
+            key={openWindow.id}
+            ref={windowRef}
+            url={openWindow.url}
+            closeLabel={CLOSE_LABELS[config.language ?? 'en']}
+            onClose={() => closeWindow(openWindow.id)}
+            onOpenOutside={openOutside}
+          />
+        )}
+      </>
     );
   }
 );
