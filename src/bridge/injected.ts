@@ -2,6 +2,7 @@
 
 import type { InsurelyConfig, InsurelyPrefill } from '../types/config';
 import { bootstrapAssetFile } from '../types/environment';
+import { WINDOW_OPEN_PATCH } from '../windows/script';
 import { originOf } from './origin';
 
 export interface InjectedScriptOptions {
@@ -95,6 +96,9 @@ export function buildInjectedScript({
     };
   }
 
+  // A window Blocks opens on its own origin, for a login at the user's bank,
+  // is shown over the app. See windows/script.ts.
+${WINDOW_OPEN_PATCH}
   try {
     window.sessionStorage.setItem('insurely_data_collection-preferredSigningMethod', 'SAME');
   } catch (error) {
