@@ -227,10 +227,11 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
     /** Closes the window, and lets Blocks see that it has closed. */
     const closeWindow = useCallback(
       (id: number) => {
+        log.trace('window closed');
         postToBlocks(buildWindowClosedScript(id));
         setOpenWindow((current) => (current?.id === id ? null : current));
       },
-      [postToBlocks]
+      [log, postToBlocks]
     );
 
     const handleWindowMessage = useCallback(
@@ -253,6 +254,7 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
             windowRef.current?.navigate(message.url);
             break;
           case 'close':
+            log.trace('window closed by Blocks');
             setOpenWindow((current) =>
               current?.id === message.id ? null : current
             );
