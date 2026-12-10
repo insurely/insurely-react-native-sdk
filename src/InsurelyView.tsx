@@ -37,7 +37,7 @@ import {
   type InsurelyLanguage,
   type InsurelyPrefill,
 } from './types/config';
-import { BlocksWindow, type BlocksWindowHandle } from './windows/BlocksWindow';
+import { BlocksWindow } from './windows/BlocksWindow';
 import {
   buildWindowClosedScript,
   parseWindowMessage,
@@ -194,11 +194,13 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
 
     // The window Blocks has open over the app, e.g. for a login at the user's
     // bank. One at a time: a second window takes the first one's place.
+    // `navigation` counts the times Blocks has sent the window on, so that
+    // being sent to the same address twice still loads it twice.
     const [openWindow, setOpenWindow] = useState<{
       id: number;
       url: string;
+      navigation: number;
     } | null>(null);
-    const windowRef = useRef<BlocksWindowHandle>(null);
 
     const post = useCallback((script: string) => {
       webViewRef.current?.injectJavaScript(script);
@@ -246,12 +248,22 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
             log.trace('window opened');
             setOpenWindow((current) => {
               if (current) postToBlocks(buildWindowClosedScript(current.id));
-              return { id: message.id, url: message.url };
+              return { id: message.id, url: message.url, navigation: 0 };
             });
             break;
           case 'navigate':
-            if (openWindow?.id !== message.id || !isWebUrl(message.url)) return;
-            windowRef.current?.navigate(message.url);
+            if (!isWebUrl(message.url)) return;
+            // In the state, not straight to the window: Blocks can send a
+            // window on before React has shown it.
+            setOpenWindow((current) =>
+              current?.id === message.id
+                ? {
+                    id: current.id,
+                    url: message.url,
+                    navigation: current.navigation + 1,
+                  }
+                : current
+            );
             break;
           case 'close':
             log.trace('window closed by Blocks');
@@ -261,7 +273,7 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
             break;
         }
       },
-      [blocksOrigin, log, openWindow, postToBlocks]
+      [blocksOrigin, log, postToBlocks]
     );
 
     const openOutside = useCallback(
@@ -503,8 +515,8 @@ const InsurelyViewImpl = forwardRef<InsurelyHandle, InsurelyViewProps>(
         {openWindow && (
           <BlocksWindow
             key={openWindow.id}
-            ref={windowRef}
             url={openWindow.url}
+            navigation={openWindow.navigation}
             closeLabel={CLOSE_LABELS[config.language ?? 'en']}
             onClose={() => closeWindow(openWindow.id)}
             onOpenOutside={openOutside}

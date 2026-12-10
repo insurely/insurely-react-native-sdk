@@ -123,6 +123,42 @@ describe('InsurelyView, a window Blocks opens', () => {
     );
   });
 
+  it('is sent on even when Blocks does so before the window is shown', async () => {
+    const next = `${BLOCKS_ORIGIN}/psd2/consent?step=2`;
+    await render(<InsurelyView environment="test" config={config} />);
+    const { onMessage } = webViews()[0]!;
+    const send = (message: Record<string, unknown>) =>
+      onMessage({
+        nativeEvent: {
+          data: JSON.stringify({ ...message, insurelySdk: 'window' }),
+          url: `${BLOCKS_ORIGIN}/`,
+        },
+      });
+
+    // Both before React renders again
+    await act(async () => {
+      send({ action: 'open', id: 1, url: CONSENT });
+      send({ action: 'navigate', id: 1, url: next });
+    });
+
+    expect(webViews()[1]!.source.uri).toBe(next);
+  });
+
+  it('is not sent on for another window', async () => {
+    await render(<InsurelyView environment="test" config={config} />);
+    await fromBlocks({ action: 'open', id: 2, url: CONSENT });
+    await act(async () => webViews()[1]!.onLoadEnd?.());
+    mockWebViewInstance.injectJavaScript.mockClear();
+
+    await fromBlocks({
+      action: 'navigate',
+      id: 1,
+      url: 'https://bank.example/login',
+    });
+
+    expect(mockWebViewInstance.injectJavaScript).not.toHaveBeenCalled();
+  });
+
   it('closes when its page closes it, and Blocks is told', async () => {
     const view = await render(
       <InsurelyView environment="test" config={config} />
